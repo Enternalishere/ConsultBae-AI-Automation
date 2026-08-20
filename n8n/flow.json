@@ -1,0 +1,144 @@
+{
+  "name": "Skill Tagging — LLM Classification",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Poll Every Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8000/api/persons/unclassified",
+        "options": {}
+      },
+      "id": "fetch-unclassified",
+      "name": "Fetch Unclassified People",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "all",
+        "options": {}
+      },
+      "id": "split-items",
+      "name": "Split Into Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o-mini",
+        "messages": {
+          "values": [
+            {
+              "content": "=Classify this person's skills into exactly ONE category: automation-heavy, web-dev, data, full-stack, or other.\n\nSkills: {{ $json.skills }}\n\nRespond with ONLY the category name, nothing else."
+            }
+          ],
+          "contentType": "text"
+        },
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "llm-classify",
+      "name": "LLM Classify Skills",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.2,
+      "position": [900, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://127.0.0.1:8000/api/persons/{{ $json.id }}/category",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "category",
+              "value": "={{ $json.output.text.trim().toLowerCase() }}"
+            }
+          ]
+        },
+        "contentType": "form-urlencoded",
+        "options": {}
+      },
+      "id": "write-category",
+      "name": "Write Category Back",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.id }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-more",
+      "name": "More Items?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 480]
+    }
+  ],
+  "connections": {
+    "Poll Every Minute": {
+      "main": [
+        [{ "node": "Fetch Unclassified People", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Unclassified People": {
+      "main": [
+        [{ "node": "Split Into Items", "type": "main", "index": 0 }]
+      ]
+    },
+    "Split Into Items": {
+      "main": [
+        [{ "node": "LLM Classify Skills", "type": "main", "index": 0 }]
+      ]
+    },
+    "LLM Classify Skills": {
+      "main": [
+        [{ "node": "Write Category Back", "type": "main", "index": 0 }]
+      ]
+    },
+    "Write Category Back": {
+      "main": [
+        [{ "node": "Split Into Items", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "1"
+}

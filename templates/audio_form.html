@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ConsultBae — Audio Collector</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; color: #333; padding: 2rem; }
+  h1 { margin-bottom: 1.5rem; color: #1a1a2e; }
+  .card { background: #fff; border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); max-width: 640px; }
+  label { display: block; font-weight: 600; margin-bottom: 0.3rem; font-size: 0.9rem; }
+  input, select { width: 100%; padding: 0.6rem; border: 1px solid #ccc; border-radius: 4px; margin-bottom: 1rem; font-size: 1rem; }
+  .row { display: flex; gap: 1rem; }
+  .row > * { flex: 1; }
+  button { padding: 0.7rem 1.5rem; border: none; border-radius: 4px; font-size: 1rem; cursor: pointer; font-weight: 600; }
+  .btn-primary { background: #4361ee; color: #fff; }
+  .btn-primary:hover { background: #3a56d4; }
+  .btn-danger { background: #e63946; color: #fff; }
+  .btn-danger:hover { background: #c1303c; }
+  .btn-secondary { background: #6c757d; color: #fff; }
+  .recording { animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.5; } }
+  .status { padding: 0.5rem; border-radius: 4px; margin-bottom: 1rem; display: none; }
+  .status.ok { display: block; background: #d4edda; color: #155724; }
+  .status.err { display: block; background: #f8d7da; color: #721c24; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th, td { padding: 0.5rem; text-align: left; border-bottom: 1px solid #eee; }
+  th { background: #f8f9fa; font-weight: 600; }
+  audio { width: 120px; height: 32px; }
+  .section-title { font-size: 1.1rem; font-weight: 700; margin: 1.5rem 0 0.8rem; }
+</style>
+</head>
+<body>
+
+<h1>ConsultBae Audio Collector</h1>
+
+<div class="card">
+  <h2 style="margin-bottom:1rem;">Submit Audio</h2>
+
+  <div class="row">
+    <div>
+      <label for="name">Full Name</label>
+      <input type="text" id="name" placeholder="e.g. Isha Chopra">
+    </div>
+    <div>
+      <label for="phone">Phone Number</label>
+      <input type="tel" id="phone" placeholder="e.g. 9000000138">
+    </div>
+  </div>
+
+  <div id="person-match" style="display:none; background:#e8f4fd; padding:0.5rem; border-radius:4px; margin-bottom:1rem; font-size:0.85rem;"></div>
+
+  <div style="margin-bottom:1rem;">
+    <label>Record Audio</label><br>
+    <button id="btn-record" class="btn-primary" onclick="toggleRecord()">Start Recording</button>
+    <span id="rec-status" style="margin-left:0.5rem; font-size:0.85rem;"></span>
+  </div>
+
+  <div style="text-align:center; margin-bottom:1rem; color:#888;">— or —</div>
+
+  <div>
+    <label for="file-upload">Upload Audio File</label>
+    <input type="file" id="file-upload" accept="audio/*" onchange="handleFileSelect(this)">
+  </div>
+
+  <div id="audio-preview" style="display:none; margin-bottom:1rem;">
+    <audio id="preview-player" controls></audio>
+  </div>
+
+  <button id="btn-submit" class="btn-primary" onclick="submitAudio()" disabled>Submit</button>
+  <div id="submit-status" class="status"></div>
+</div>
+
+<div class="section-title">All Submissions</div>
+<div id="submissions-table"></div>
+
+<script>
+let mediaRecorder = null;
+let audioChunks = [];
+let recordedBlob = null;
+let selectedFile = null;
+
+// Phone auto-search
+document.getElementById('phone').addEventListener('input', async (e) => {
+  const val = e.target.value.replace(/\D/g, '');
+  if (val.length < 4) { document.getElementById('person-match').style.display = 'none'; return; }
+  const resp = await fetch(`/api/persons?phone=${val}`);
+  const persons = await resp.json();
+  const box = document.getElementById('person-match');
+  if (persons.length > 0) {
+    const p = persons[0];
+    box.innerHTML = `Matched: <b>${p.canonical_name}</b> (${p.canonical_phone}) — ${p.canonical_email || 'no email'}`;
+    box.style.display = 'block';
+    document.getElementById('name').value = p.canonical_name;
+  } else {
+    box.style.display = 'none';
+  }
+});
+
+function handleFileSelect(input) {
+  selectedFile = input.files[0];
+  recordedBlob = null;
+  if (selectedFile) {
+    const preview = document.getElementById('audio-preview');
+    const player = document.getElementById('preview-player');
+    player.src = URL.createObjectURL(selectedFile);
+    preview.style.display = 'block';
+    document.getElementById('btn-submit').disabled = false;
+  }
+}
+
+async function toggleRecord() {
+  const btn = document.getElementById('btn-record');
+  const status = document.getElementById('rec-status');
+
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    mediaRecorder.stop();
+    btn.textContent = 'Start Recording';
+    btn.classList.remove('recording');
+    btn.classList.remove('btn-danger');
+    btn.classList.add('btn-primary');
+    status.textContent = 'Recording stopped.';
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaRecorder = new MediaRecorder(stream);
+    audioChunks = [];
+
+    mediaRecorder.ondataavailable = (e) => { audioChunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      recordedBlob = new Blob(audioChunks, { type: 'audio/webm' });
+      selectedFile = null;
+      document.getElementById('file-upload').value = '';
+      const preview = document.getElementById('audio-preview');
+      const player = document.getElementById('preview-player');
+      player.src = URL.createObjectURL(recordedBlob);
+      preview.style.display = 'block';
+      document.getElementById('btn-submit').disabled = false;
+      stream.getTracks().forEach(t => t.stop());
+    };
+
+    mediaRecorder.start();
+    btn.textContent = 'Stop Recording';
+    btn.classList.add('recording');
+    btn.classList.add('btn-danger');
+    btn.classList.remove('btn-primary');
+    status.textContent = 'Recording...';
+  } catch (err) {
+    status.textContent = 'Microphone access denied: ' + err.message;
+  }
+}
+
+async function submitAudio() {
+  const name = document.getElementById('name').value.trim();
+  const phone = document.getElementById('phone').value.trim();
+  const statusEl = document.getElementById('submit-status');
+
+  let audioFile;
+  if (recordedBlob) {
+    audioFile = new File([recordedBlob], 'recording.webm', { type: 'audio/webm' });
+  } else if (selectedFile) {
+    audioFile = selectedFile;
+  } else {
+    statusEl.className = 'status err';
+    statusEl.textContent = 'No audio to submit.';
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append('file', audioFile);
+  formData.append('name', name);
+  formData.append('phone', phone);
+
+  statusEl.className = 'status ok';
+  statusEl.textContent = 'Uploading...';
+
+  try {
+    const resp = await fetch('/upload', { method: 'POST', body: formData });
+    const data = await resp.json();
+    if (resp.ok) {
+      statusEl.className = 'status ok';
+      statusEl.textContent = `Submitted! Duration: ${data.duration_sec}s, Rate: ${data.sample_rate_hz}Hz, Loudness: ${data.loudness_db}dB`;
+      loadSubmissions();
+    } else {
+      statusEl.className = 'status err';
+      statusEl.textContent = 'Error: ' + (data.error || 'Unknown');
+    }
+  } catch (err) {
+    statusEl.className = 'status err';
+    statusEl.textContent = 'Network error: ' + err.message;
+  }
+}
+
+async function loadSubmissions() {
+  const resp = await fetch('/submissions');
+  const rows = await resp.json();
+  const container = document.getElementById('submissions-table');
+  if (rows.length === 0) {
+    container.innerHTML = '<p style="color:#888;">No submissions yet.</p>';
+    return;
+  }
+  let html = '<table><thead><tr><th>Name</th><th>Phone</th><th>File</th><th>Player</th><th>Duration</th><th>Rate</th><th>Bitrate</th><th>Loudness</th><th>Noise</th></tr></thead><tbody>';
+  for (const r of rows) {
+    html += `<tr>
+      <td>${r.canonical_name || '—'}</td>
+      <td>${r.canonical_phone || '—'}</td>
+      <td>${r.file_name || '—'}</td>
+      <td><audio src="${r.audio_url}" controls preload="none"></audio></td>
+      <td>${r.duration_sec}s</td>
+      <td>${r.sample_rate_hz}Hz</td>
+      <td>${r.bitrate_kbps}kbps</td>
+      <td>${r.loudness_db}dB</td>
+      <td>${r.noise_estimate}</td>
+    </tr>`;
+  }
+  html += '</tbody></table>';
+  container.innerHTML = html;
+}
+
+// Load submissions on page load
+loadSubmissions();
+</script>
+</body>
+</html>
